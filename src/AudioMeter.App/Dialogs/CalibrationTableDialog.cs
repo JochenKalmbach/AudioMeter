@@ -10,7 +10,7 @@ public sealed class CalibrationTableDialog : Form
     private readonly Button _save = new() { Text = "Save", AutoSize = true, MinimumSize = new Size(90, 0) };
     private double? _lastLevel;
 
-    public CalibrationTableDialog(CalibrationTable current)
+    public CalibrationTableDialog(CalibrationTable current, bool singlePointActive = false)
     {
         _draft = CalibrationTableDraft.FromTable(current);
 
@@ -57,6 +57,16 @@ public sealed class CalibrationTableDialog : Form
         buttons.Controls.Add(_save);
 
         var layout = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Padding = new Padding(12) };
+        if (singlePointActive)
+        {
+            layout.Controls.Add(new Label
+            {
+                AutoSize = true,
+                MaximumSize = new Size(360, 0),
+                Text = "Single-point calibration is active. The table shows the previously saved multi-point values " +
+                    "or defaults; verify them for the current input before saving.",
+            });
+        }
         layout.Controls.Add(_level);
         layout.Controls.Add(_grid);
         layout.Controls.Add(buttons);

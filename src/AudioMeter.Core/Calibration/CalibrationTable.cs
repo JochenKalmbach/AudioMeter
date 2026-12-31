@@ -21,6 +21,26 @@ public sealed class CalibrationTable
     /// <summary>Uncalibrated mapping: -90 dBFS → 40 dBA, 0 dBFS → 105 dBA, linear.</summary>
     public static CalibrationTable Default { get; } = BuildDefault();
 
+    public static bool TryCreateSinglePoint(SinglePointCalibration calibration, out CalibrationTable? table)
+    {
+        table = null;
+        if (calibration.SignalVersion != Constants.CalibrationSignalVersion ||
+            !double.IsFinite(calibration.ReferenceDba) ||
+            calibration.ReferenceDba < Constants.ScaleMinDba || calibration.ReferenceDba > Constants.ScaleMaxDba ||
+            !double.IsFinite(calibration.LevelDbfs) || calibration.LevelDbfs <= Constants.SilenceFloorDbfs)
+        {
+            return false;
+        }
+        double offset = calibration.ReferenceDba - calibration.LevelDbfs;
+        var points = Enumerable.Range(0, Constants.CalibrationStepCount)
+            .Select(i =>
+            {
+                int dba = (int)Constants.ScaleMinDba + i * Constants.CalibrationStepDba;
+                return new CalibrationPoint(dba, dba - offset);
+            });
+        return TryCreate(points, out table, out _);
+    }
+
     public static bool TryCreate(IEnumerable<CalibrationPoint> points, out CalibrationTable? table, out string? error)
     {
         table = null;

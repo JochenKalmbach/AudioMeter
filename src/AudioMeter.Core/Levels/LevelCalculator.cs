@@ -1,19 +1,33 @@
 namespace AudioMeter.Core.Levels;
 
 /// <summary>
-/// Mixes interleaved float samples (-1..1) to mono and reports the mean absolute level in dBFS
-/// for each window of exactly sampleRate * 0.5 frames.
+/// A-weights the mono signal and reports its exponentially time-weighted RMS level in dBFS
+/// every 0.5 seconds.
 /// </summary>
 public sealed class LevelCalculator
 {
     private readonly int _windowFrames;
-    private double _sum;
+    private readonly int _sampleRate;
+    private readonly AWeightingFilter _filter;
+    private double _meanSquare;
+    private double _decay;
     private int _frames;
 
-    public LevelCalculator(int sampleRate)
+    public LevelCalculator(int sampleRate, int timeWeightingMilliseconds = 500)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(sampleRate, 0);
+        _filter = new AWeightingFilter(sampleRate);
+        _sampleRate = sampleRate;
         _windowFrames = (int)Math.Round(sampleRate * Constants.MeasurementIntervalSeconds);
+        SetTimeWeighting(timeWeightingMilliseconds);
+    }
+
+    public void SetTimeWeighting(int milliseconds)
+    {
+        if (milliseconds is not (125 or 500 or 1000))
+        {
+            throw new ArgumentOutOfRangeException(nameof(milliseconds));
+        }
+        _decay = Math.Exp(-1000.0 / (_sampleRate * milliseconds));
     }
 
     public void Add(ReadOnlySpan<float> interleaved, int channels, Action<double> onWindowCompleted)
@@ -27,11 +41,11 @@ public sealed class LevelCalculator
             {
                 mono += interleaved[f * channels + c];
             }
-            _sum += Math.Abs(mono / channels);
+            double weighted = _filter.Process(mono / channels);
+            _meanSquare = _decay * _meanSquare + (1 - _decay) * weighted * weighted;
             if (++_frames == _windowFrames)
             {
-                onWindowCompleted(ToDbfs(_sum / _frames));
-                _sum = 0;
+                onWindowCompleted(ToDbfs(_meanSquare));
                 _frames = 0;
             }
         }
@@ -39,17 +53,18 @@ public sealed class LevelCalculator
 
     public void Reset()
     {
-        _sum = 0;
+        _filter.Reset();
+        _meanSquare = 0;
         _frames = 0;
     }
 
-    public static double ToDbfs(double meanAbsolute)
+    private static double ToDbfs(double meanSquare)
     {
-        if (meanAbsolute <= 0 || double.IsNaN(meanAbsolute))
+        if (meanSquare <= 0 || double.IsNaN(meanSquare))
         {
             return Constants.SilenceFloorDbfs;
         }
-        double db = 20 * Math.Log10(Math.Min(meanAbsolute, 1.0));
+        double db = 10 * Math.Log10(meanSquare);
         return Math.Max(db, Constants.SilenceFloorDbfs);
     }
 }

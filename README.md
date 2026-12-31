@@ -13,11 +13,14 @@ measurement.
 ## Features
 
 - Live level display updated every 0.5 seconds.
+- A-weighted input and selectable exponential time weighting: 125 ms (Fast),
+  500 ms, or 1 s (Slow).
 - Green, yellow, and red level zones with configurable thresholds (defaults:
   green through 70 dBA, yellow through 85 dBA, red above 85 dBA).
 - A scrolling chart of recent readings covering up to 90 minutes.
 - Selection of active Windows audio capture devices.
-- Guided calibration from 40 to 105 dBA in 5 dBA steps, or direct editing of the calibration table.
+- Single-point calibration, guided calibration from 40 to 105 dBA in 5 dBA
+  steps, or direct editing of the calibration table.
 - Saved calibration associated with its audio input and input gain; the app
   indicates when a device or gain change makes recalibration necessary.
 - Automatic saving of display settings and selected input.
@@ -67,26 +70,52 @@ dotnet test tests\AudioMeter.Core.Tests\AudioMeter.Core.Tests.csproj
 1. Start AudioMeter. It opens as an always-on-top window and uses the selected
    input, or the Windows default capture input if none has been selected.
 2. Open **Settings → Audio input** to choose an active capture device.
-3. Open **Settings → Calibration → Step-by-step…** and follow the prompts using
+3. Use **Settings → Time weighting** to select the meter's response time.
+   The selected time is a time constant, not the display refresh interval:
+   older samples contribute with exponentially decreasing weight.
+4. For a simple calibration, open **Settings → Calibration → Single-point…**.
+   Place a trusted reference meter next to the microphone, play a steady 1 kHz
+   tone externally at a safe, comfortable volume, wait for both readings to
+   stabilize, and enter the reference meter's dBA reading. Select **Measure**;
+   the app averages six consecutive live readings (about 3 seconds) in the
+   power domain. Keep the sound and input gain stable until the measurement is
+   complete, then save. This applies a constant dB offset and assumes a linear
+   input; it does not correct the microphone's frequency response. Disable
+   automatic gain control and avoid input clipping. The app does not detect
+   either condition.
+
+   Alternatively, open **Settings → Calibration → Step-by-step…** and follow the prompts using
    known reference levels. Calibration samples are taken at 40, 45, …, 105 dBA.
    Alternatively, use **Settings → Calibration → Edit table…** to type the dBFS
    value for each dBA row (-120 to 0, strictly increasing). The dialog shows the
    live dBFS and the resulting dBA for the edited table; valid edits apply to the
    meter immediately, **Save** stores them and **Cancel** reverts.
-4. Use **Settings → Color limits…** to adjust the green/yellow and yellow/red
+   Only one calibration mode is active at a time. Single-point calibration keeps
+   the previous multi-point table; when editing it later, verify that its values
+   apply to the current input and gain before saving.
+5. Use **Settings → Color limits…** to adjust the green/yellow and yellow/red
    thresholds. Limits must be between 40 and 105 dBA, with the red threshold
    higher than the green threshold.
-5. Monitor the current reading in the meter and use the chart to review recent
+6. Monitor the current reading in the meter and use the chart to review recent
    changes. If input is unavailable or stops producing data, the app displays a
    status message and retries capture.
 
 Until calibration is completed, the app displays an **Uncalibrated** warning and
-the dBA values are approximate. AudioMeter measures average absolute input
-amplitude in half-second windows and maps that level through the calibration
-table. The resulting estimate depends on the microphone or input device,
+the dBA values are approximate. AudioMeter mixes the input to mono, applies an
+approximation of the A-weighting filter, exponentially averages the squared
+signal with the selected time constant and maps the resulting RMS level through
+the calibration table every half second. The history contains these live
+readings, not an LAeq measurement. The resulting estimate depends on the microphone or input device,
 placement, room, and input gain. Keep those conditions consistent with the
 calibration setup. Changing the input device or its gain invalidates the saved
 calibration until you recalibrate.
+Calibrations saved before A-weighting and RMS measurement were introduced cannot
+be reused and are marked invalid until a new calibration is saved. The filter
+and complete microphone/input chain have not been certified to IEC 61672.
+The digital filter approximates the A-weighting curve using a bilinear transform;
+its high-frequency response depends on the capture sample rate. For example, at
+48 kHz it attenuates a 16 kHz tone by about 13.1 dB relative to 1 kHz, versus
+about 6.7 dB for the reference curve. A 96 kHz input reduces this discrepancy.
 
 ## Settings and data
 

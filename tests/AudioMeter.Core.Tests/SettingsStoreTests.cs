@@ -36,6 +36,8 @@ public sealed class SettingsStoreTests : IDisposable
             InputLevel = 72,
             CalibrationInputDeviceId = "dev1",
             CalibrationInputLevel = 72,
+            CalibrationSignalVersion = Constants.CalibrationSignalVersion,
+            TimeWeightingMilliseconds = 125,
             GreenYellowLimit = 60,
             YellowRedLimit = 90,
             Calibration = Points(),
@@ -46,6 +48,8 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(72, s.InputLevel);
         Assert.Equal("dev1", s.CalibrationInputDeviceId);
         Assert.Equal(72, s.CalibrationInputLevel);
+        Assert.Equal(Constants.CalibrationSignalVersion, s.CalibrationSignalVersion);
+        Assert.Equal(125, s.TimeWeightingMilliseconds);
         Assert.Equal(60, s.GreenYellowLimit);
         Assert.Equal(90, s.YellowRedLimit);
         Assert.Equal(14, s.Calibration.Count);
@@ -101,6 +105,41 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Null(settings.InputLevel);
         Assert.Null(settings.CalibrationInputDeviceId);
         Assert.Null(settings.CalibrationInputLevel);
+        Assert.Equal(0, settings.CalibrationSignalVersion);
+        Assert.Equal(500, settings.TimeWeightingMilliseconds);
+    }
+
+    [Fact]
+    public void InvalidTimeWeighting_FallsBackWithWarning()
+    {
+        var store = Store();
+        store.Save(new AppSettings { TimeWeightingMilliseconds = 200 });
+
+        var settings = store.Load();
+
+        Assert.Equal(500, settings.TimeWeightingMilliseconds);
+        Assert.Contains("time weighting", store.LoadWarning, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SinglePointCalibration_RoundTripsAlongsideExistingTable()
+    {
+        var store = Store();
+        var singlePoint = new SinglePointCalibration(72.5, -31.25, Constants.CalibrationSignalVersion);
+        store.Save(new AppSettings
+        {
+            SinglePointCalibration = singlePoint,
+            Calibration = Points(),
+            CalibrationInputDeviceId = "dev1",
+            CalibrationInputLevel = 72,
+        });
+
+        var settings = store.Load();
+
+        Assert.Equal(singlePoint, settings.SinglePointCalibration);
+        Assert.Equal(Points(), settings.Calibration);
+        Assert.Equal("dev1", settings.CalibrationInputDeviceId);
+        Assert.Equal(72, settings.CalibrationInputLevel);
     }
 
     [Fact]

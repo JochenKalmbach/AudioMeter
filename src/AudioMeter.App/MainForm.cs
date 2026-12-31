@@ -28,6 +28,7 @@ public sealed class MainForm : Form
     private LevelZones _zones;
     private InputLevelService? _inputLevelService;
     private CalibrationDialog? _calibrationDialog;
+    private SinglePointCalibrationDialog? _singlePointDialog;
     private CalibrationTableDialog? _tableDialog;
     private DateTime _lastLevelAt = DateTime.MinValue;
     private DateTime _lastStartAttempt = DateTime.MinValue;
@@ -38,7 +39,16 @@ public sealed class MainForm : Form
     public MainForm()
     {
         _settings = _store.Load();
-        _storedCalibration = CalibrationTable.TryCreate(_settings.Calibration, out var table, out _) ? table : null;
+        if (_settings.SinglePointCalibration is { } singlePoint)
+        {
+            CalibrationTable.TryCreateSinglePoint(singlePoint, out _storedCalibration);
+        }
+        else
+        {
+            _storedCalibration = _settings.CalibrationSignalVersion == Constants.CalibrationSignalVersion
+                && CalibrationTable.TryCreate(_settings.Calibration, out var table, out _) ? table : null;
+        }
+        _capture.SetTimeWeighting(_settings.TimeWeightingMilliseconds);
         _zones = LevelZones.TryCreate(_settings.GreenYellowLimit, _settings.YellowRedLimit, out var zones, out _)
             ? zones! : LevelZones.Default;
 
@@ -57,17 +67,40 @@ public sealed class MainForm : Form
 
         var menu = new MenuStrip();
         var settingsMenu = new ToolStripMenuItem("&Settings");
+        var timeWeighting = new ToolStripMenuItem("&Time weighting");
+        foreach (var (milliseconds, label) in new[]
+        {
+            (125, "125 ms (Fast)"),
+            (500, "500 ms"),
+            (1000, "1 s (Slow)"),
+        })
+        {
+            var item = new ToolStripMenuItem(label) { Checked = _settings.TimeWeightingMilliseconds == milliseconds };
+            item.Click += (_, _) =>
+            {
+                _settings.TimeWeightingMilliseconds = milliseconds;
+                _capture.SetTimeWeighting(milliseconds);
+                foreach (ToolStripMenuItem option in timeWeighting.DropDownItems)
+                {
+                    option.Checked = option == item;
+                }
+                SaveSettings();
+            };
+            timeWeighting.DropDownItems.Add(item);
+        }
         var limits = new ToolStripMenuItem("&Color limits…");
         var calibrate = new ToolStripMenuItem("C&alibration");
+        var calibrateSinglePoint = new ToolStripMenuItem("&Single-point…");
         var calibrateSteps = new ToolStripMenuItem("&Step-by-step…");
         var calibrateTable = new ToolStripMenuItem("&Edit table…");
-        calibrate.DropDownItems.AddRange(new ToolStripItem[] { calibrateSteps, calibrateTable });
+        calibrate.DropDownItems.AddRange(new ToolStripItem[] { calibrateSinglePoint, calibrateSteps, calibrateTable });
         _inputMenu.DropDownOpening += (_, _) => PopulateInputMenu();
         _inputMenu.DropDownItems.Add(new ToolStripMenuItem("(loading)") { Enabled = false });
         limits.Click += (_, _) => EditLimits();
+        calibrateSinglePoint.Click += (_, _) => RunSinglePointCalibration();
         calibrateSteps.Click += (_, _) => RunCalibration();
         calibrateTable.Click += (_, _) => RunCalibrationTable();
-        settingsMenu.DropDownItems.AddRange(new ToolStripItem[] { _inputMenu, limits, calibrate });
+        settingsMenu.DropDownItems.AddRange(new ToolStripItem[] { _inputMenu, timeWeighting, limits, calibrate });
         menu.Items.Add(settingsMenu);
         MainMenuStrip = menu;
 
@@ -166,6 +199,7 @@ public sealed class MainForm : Form
         }
         _chart.SetHistory(_history.Snapshot());
         _calibrationDialog?.UpdateLevel(levelDbfs);
+        _singlePointDialog?.UpdateLevel(levelDbfs);
         _tableDialog?.UpdateLevel(levelDbfs);
     }
 
@@ -264,6 +298,7 @@ public sealed class MainForm : Form
             {
                 dialog.UpdateInputLevel(inputLevel);
             }
+            _singlePointDialog?.UpdateInputLevel(inputLevel);
             RefreshCalibrationValidity();
         });
     }
@@ -275,11 +310,31 @@ public sealed class MainForm : Form
             // Keep the live preview of the table being edited.
             return;
         }
+        if (_settings.SinglePointCalibration is not null &&
+            (_storedCalibration is null || string.IsNullOrWhiteSpace(_settings.CalibrationInputDeviceId) ||
+             _settings.CalibrationInputLevel is null))
+        {
+            SetCalibrationStale("The single-point calibration is invalid or incomplete; recalibration is required.");
+            ApplyZonesAndCalibration();
+            return;
+        }
+        if (_settings.SinglePointCalibration is null && _settings.Calibration.Count > 0 &&
+            _settings.CalibrationSignalVersion != Constants.CalibrationSignalVersion)
+        {
+            SetCalibrationStale("The measurement method changed; recalibration is required.");
+            ApplyZonesAndCalibration();
+            return;
+        }
         bool hasMetadata = _settings.CalibrationInputDeviceId is not null ||
             _settings.CalibrationInputLevel is not null;
         if (!hasMetadata)
         {
             _table = _storedCalibration ?? CalibrationTable.Default;
+            if (_calibrationStale && _storedCalibration is not null)
+            {
+                _meter.StatusText = null;
+                _calibrationStale = false;
+            }
             ApplyZonesAndCalibration();
             return;
         }
@@ -333,6 +388,7 @@ public sealed class MainForm : Form
         _meter.Dba = null;
         _meter.StatusText = message;
         _calibrationDialog?.ClearLevel();
+        _singlePointDialog?.ClearLevel();
         _tableDialog?.ClearLevel();
     }
 
@@ -439,6 +495,8 @@ public sealed class MainForm : Form
                 _table = table;
                 _storedCalibration = table;
                 _settings.Calibration = table.Points.ToList();
+                _settings.CalibrationSignalVersion = Constants.CalibrationSignalVersion;
+                _settings.SinglePointCalibration = null;
                 _settings.InputDeviceId = inputLevelService.DeviceId;
                 _settings.CalibrationInputDeviceId = inputLevelService.DeviceId;
                 _settings.CalibrationInputLevel = dialog.CalibrationInputLevel;
@@ -457,11 +515,55 @@ public sealed class MainForm : Form
         }
     }
 
+    private void RunSinglePointCalibration()
+    {
+        if (_inputLevelService is not { } inputLevelService)
+        {
+            MessageBox.Show(this, "Input-level control is unavailable for the selected audio input.",
+                "AudioMeter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        try
+        {
+            using var dialog = new SinglePointCalibrationDialog(inputLevelService);
+            _singlePointDialog = dialog;
+            if (dialog.ShowDialog(this) == DialogResult.OK && dialog.Result is { } calibration &&
+                CalibrationTable.TryCreateSinglePoint(calibration, out var table))
+            {
+                _storedCalibration = table;
+                _settings.SinglePointCalibration = calibration;
+                _settings.InputDeviceId = inputLevelService.DeviceId;
+                _settings.InputLevel = dialog.CalibrationInputLevel;
+                _settings.CalibrationInputDeviceId = inputLevelService.DeviceId;
+                _settings.CalibrationInputLevel = dialog.CalibrationInputLevel;
+                RefreshCalibrationValidity();
+                SaveSettings();
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ObjectDisposedException or NotSupportedException)
+        {
+            MessageBox.Show(this, $"Calibration could not use the selected input: {ex.Message}",
+                "AudioMeter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _singlePointDialog = null;
+        }
+    }
+
     private void RunCalibrationTable()
     {
         try
         {
-            using var dialog = new CalibrationTableDialog(_table);
+            bool singlePointActive = _settings.SinglePointCalibration is not null;
+            CalibrationTable initialTable = _table;
+            if (singlePointActive)
+            {
+                initialTable = _settings.CalibrationSignalVersion == Constants.CalibrationSignalVersion &&
+                    CalibrationTable.TryCreate(_settings.Calibration, out var savedTable, out _)
+                    ? savedTable! : CalibrationTable.Default;
+            }
+            using var dialog = new CalibrationTableDialog(initialTable, singlePointActive);
             _tableDialog = dialog;
             dialog.TableChanged += table =>
             {
@@ -474,6 +576,8 @@ public sealed class MainForm : Form
             {
                 _storedCalibration = table;
                 _settings.Calibration = table.Points.ToList();
+                _settings.CalibrationSignalVersion = Constants.CalibrationSignalVersion;
+                _settings.SinglePointCalibration = null;
                 if (_inputLevelService is { } inputLevelService)
                 {
                     _settings.InputDeviceId = inputLevelService.DeviceId;

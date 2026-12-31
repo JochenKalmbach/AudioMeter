@@ -38,6 +38,12 @@ public sealed class SettingsStore
         }
         settings ??= new AppSettings();
 
+        if (settings.TimeWeightingMilliseconds is not (125 or 500 or 1000))
+        {
+            settings.TimeWeightingMilliseconds = 500;
+            LoadWarning = "Invalid time weighting was ignored; 500 ms is used.";
+        }
+
         bool invalidInputLevel = IsOutOfRange(settings.InputLevel) || IsOutOfRange(settings.CalibrationInputLevel);
         if (IsOutOfRange(settings.InputLevel))
         {
